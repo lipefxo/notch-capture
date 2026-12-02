@@ -56,7 +56,7 @@ final class ModelUsageService: ModelUsageControlling {
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             while let self, self.isStarted, !Task.isCancelled {
-                await self.refreshOnce()
+                await self.refreshOnce(userInitiated: false)
                 do {
                     try await Task.sleep(for: self.refreshInterval)
                 } catch {
@@ -74,48 +74,82 @@ final class ModelUsageService: ModelUsageControlling {
 
     func refresh() {
         Task { [weak self] in
-            await self?.refreshOnce()
+            await self?.refreshOnce(userInitiated: true)
         }
     }
 
-    func refreshNow() async {
-        await refreshOnce()
+    func refreshNow(userInitiated: Bool = false) async {
+        await refreshOnce(userInitiated: userInitiated)
     }
 
-    private func refreshOnce() async {
+    private func refreshOnce(userInitiated: Bool) async {
+        var scheduled: [(provider: ModelUsageProvider, credential: ModelUsageCredential, hadSnapshot: Bool)] = []
         for provider in ModelUsageProvider.connectedProviders {
-            await refresh(provider: provider)
+            guard let resolution = credentials.resolve(provider) else {
+                update(provider, connection: .notSignedIn, isRefreshing: false)
+                continue
+            }
+            let hadSnapshot = state[provider].connection.snapshot != nil
+            if hadSnapshot {
+                update(provider, isRefreshing: true)
+            } else {
+                update(provider, connection: .loading, isRefreshing: true)
+            }
+            scheduled.append((provider, resolution.credential, hadSnapshot))
+        }
+
+        guard !scheduled.isEmpty else { return }
+        let client = self.client
+        let timestamp = self.now()
+
+        await withTaskGroup(
+            of: (ModelUsageProvider, Bool, Result<ModelUsageSnapshot, Error>).self
+        ) { group in
+            for item in scheduled {
+                group.addTask {
+                    let result: Result<ModelUsageSnapshot, Error>
+                    do {
+                        let snapshot = try await client.fetchSnapshot(
+                            for: item.provider,
+                            credential: item.credential,
+                            now: timestamp,
+                            userInitiated: userInitiated
+                        )
+                        result = .success(snapshot)
+                    } catch {
+                        result = .failure(error)
+                    }
+                    return (item.provider, item.hadSnapshot, result)
+                }
+            }
+
+            for await (provider, hadSnapshot, result) in group {
+                apply(result: result, for: provider, hadSnapshot: hadSnapshot)
+            }
         }
     }
 
-    private func refresh(provider: ModelUsageProvider) async {
-        guard let resolution = credentials.resolve(provider) else {
-            update(provider, connection: .notSignedIn, isRefreshing: false)
-            return
-        }
-
-        let hadSnapshot = state[provider].connection.snapshot != nil
-        if hadSnapshot {
-            update(provider, isRefreshing: true)
-        } else {
-            update(provider, connection: .loading, isRefreshing: true)
-        }
-
-        do {
-            let snapshot = try await client.fetchSnapshot(
-                for: provider,
-                credential: resolution.credential,
-                now: now()
-            )
+    private func apply(
+        result: Result<ModelUsageSnapshot, Error>,
+        for provider: ModelUsageProvider,
+        hadSnapshot: Bool
+    ) {
+        switch result {
+        case let .success(snapshot):
             update(provider, connection: .loaded(snapshot), isRefreshing: false)
-        } catch let error as ModelUsageFetchError {
+        case let .failure(error as ModelUsageFetchError):
             logger.error("\(provider.displayName, privacy: .public) usage failed: \(error.statusText(for: provider), privacy: .public)")
+            if error == .rateLimited, hadSnapshot {
+                // Keep the last measured allowance visible during a transient 429 cooldown.
+                update(provider, isRefreshing: false)
+                return
+            }
             update(
                 provider,
                 connection: .failed(error.statusText(for: provider)),
                 isRefreshing: false
             )
-        } catch {
+        case let .failure(error):
             logger.error("\(provider.displayName, privacy: .public) usage failed: \(error.localizedDescription, privacy: .public)")
             update(
                 provider,
