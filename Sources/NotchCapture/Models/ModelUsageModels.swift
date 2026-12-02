@@ -45,7 +45,7 @@ enum ModelUsageProvider: String, CaseIterable, Identifiable, Sendable {
         case .claude:
             "Sign in with Claude Code to see remaining Claude usage"
         case .antigravity:
-            "Sign in with Antigravity to see remaining plan usage"
+            "Connect your Antigravity sign-in to see remaining plan usage"
         case .cursor:
             "Sign in to Cursor to see remaining plan usage"
         }
