@@ -5,7 +5,7 @@ struct ModelUsageSettingsSection: View {
     @ObservedObject var viewModel: AppViewModel
 
     var body: some View {
-        SettingsGroup(title: "Model Usage", subtitle: "OpenAI") {
+        SettingsGroup(title: "Model Usage", subtitle: "OpenAI, Claude & Antigravity") {
             ForEach(Array(ModelUsageProvider.connectedProviders.enumerated()), id: \.element) { index, provider in
                 ModelUsageProviderRow(
                     provider: provider,
@@ -21,7 +21,7 @@ struct ModelUsageSettingsSection: View {
 
             SettingsDivider()
             Text(
-                "Remaining usage is read from the ChatGPT account already signed in through Codex on this Mac. Tokens stay in Codex; Notch Capture only asks for the current allowance."
+                "Remaining usage is read from the ChatGPT, Claude, and Antigravity accounts already signed in on this Mac. Tokens stay in their own apps and CLIs; Notch Capture only asks for the current allowance."
             )
             .font(.system(size: 9))
             .foregroundStyle(NotchTheme.tertiaryText)
@@ -278,10 +278,19 @@ private struct ContinuousLiquidProviderFill: NSViewRepresentable {
         view.update(
             provider: provider,
             level: CGFloat(min(1, max(0, level))),
-            phase: (provider == .openAI ? 0 : .pi * 0.62) + (progress * .pi * 2.15),
+            phase: Self.phaseOffset(for: provider) + (progress * .pi * 2.15),
             amplitude: 0.48 + (energy * 1.12),
             reduceMotion: reduceMotion
         )
+    }
+
+    private static func phaseOffset(for provider: ModelUsageProvider) -> CGFloat {
+        switch provider {
+        case .openAI: 0
+        case .claude: .pi * 0.68
+        case .antigravity: .pi * 1.36
+        case .cursor: .pi * 0.62
+        }
     }
 }
 
@@ -472,7 +481,7 @@ private final class LiquidProviderFillView: NSView {
 
 }
 
-private struct ProviderLogo: View {
+struct ProviderLogo: View {
     let provider: ModelUsageProvider
 
     var body: some View {
@@ -491,7 +500,7 @@ private struct ProviderLogo: View {
         .accessibilityHidden(true)
     }
 
-    fileprivate static func image(named name: String) -> NSImage? {
+    static func image(named name: String) -> NSImage? {
         let installedBundle = Bundle.main.resourceURL
             .map { $0.appendingPathComponent("NotchCapture_NotchCapture.bundle") }
             .flatMap(Bundle.init(url:))

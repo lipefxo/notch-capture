@@ -1,6 +1,6 @@
 # Notch Capture
 
-Notch Capture is a private, local-first macOS capture inbox that lives in the notch. It is a Swift 6 agent app with no Dock icon, menu-bar item, ordinary app window, or analytics. The app makes no network requests except four narrow ones: fetching Spotify album artwork for the now-playing display, directly retrieving a page title and favicon when a new web link is captured, checking the project's own [appcast](https://lipefxo.github.io/notch-capture/appcast.xml) for updates via the bundled Sparkle framework, and reading remaining ChatGPT usage when Codex is already signed in on this Mac.
+Notch Capture is a private, local-first macOS capture inbox that lives in the notch. It is a Swift 6 agent app with no Dock icon, menu-bar item, ordinary app window, or analytics. The app makes no network requests except four narrow ones: fetching Spotify album artwork for the now-playing display, directly retrieving a page title and favicon when a new web link is captured, checking the project's own [appcast](https://lipefxo.github.io/notch-capture/appcast.xml) for updates via the bundled Sparkle framework, and reading remaining ChatGPT, Claude, and Antigravity usage when those tools are already signed in on this Mac.
 
 ## Default shortcut
 
@@ -70,12 +70,14 @@ The integration is implemented directly with Apple's CoreBluetooth framework. It
 
 ## Model usage
 
-The Utilities shelf and collapsed media activity show the OpenAI mark with a liquid fill that tracks the remaining allowance. The fill settles with a short depth animation after updates, leaves a quiet inactive silhouette at 0%, and shows the exact percentage on hover. Settings keeps the detailed usage and reset information. Usage appears when Codex is already signed in on this Mac.
+The Utilities shelf and collapsed media activity show the OpenAI, Claude, and Antigravity marks with a liquid fill that tracks the remaining allowance. The fill settles with a short depth animation after updates, leaves a quiet inactive silhouette at 0%, and shows the exact percentage on hover. Settings keeps the detailed usage and reset information. Usage appears when at least one of those products is already signed in on this Mac.
 
 - **OpenAI** — reads the local Codex login (`~/.codex/auth.json`, or the Codex keychain item) and asks ChatGPT for the current 5-hour and weekly windows.
+- **Claude** — reads the local Claude Code login (`~/.claude/.credentials.json`, or the `Claude Code-credentials` keychain item) and asks Anthropic's OAuth usage endpoint for the current 5-hour and weekly windows.
+- **Antigravity** — reads the local Antigravity CLI login (`~/.gemini/antigravity-cli/antigravity-oauth-token`, or the `gemini`/`antigravity` keychain item), refreshes an expired access token in memory when needed, and asks Google Cloud Code for the current Gemini and Claude/GPT quota windows.
 - **Cursor** — disconnected. Its integration code remains available, but the app does not read its login, request its usage, or show its counters.
 
-Notch Capture never stores those tokens. It only makes the usage request when a local login is present, and a Refresh control in Settings can fetch again. The endpoint is the same one ChatGPT uses for its own usage display; it is unofficial and may change.
+Notch Capture never writes or persists those tokens to disk. It only makes usage requests when a local login is present, and a Refresh control in Settings can fetch again. The endpoints are the same ones those products use for their own usage displays; they are unofficial and may change.
 
 ## Build and run
 
@@ -138,7 +140,7 @@ Notch Capture keeps a content-free notch silhouette available while idle. It mat
 
 ## Settings
 
-The Settings surface (opened from the expanded inbox) covers launch at login, the external-display notch behavior, media activity size, 12/24-hour timestamps, remaining OpenAI usage, MOLUS G60 Bluetooth pairing, the composer shortcut, library import/export, update checks, and quitting the app.
+The Settings surface (opened from the expanded inbox) covers launch at login, the external-display notch behavior, media activity size, 12/24-hour timestamps, remaining OpenAI, Claude, and Antigravity usage, MOLUS G60 Bluetooth pairing, the composer shortcut, library import/export, update checks, and quitting the app.
 
 ## Updating
 

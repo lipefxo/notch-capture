@@ -20,26 +20,33 @@ private actor TestThumbnailGenerator: ThumbnailGenerating {
 
 private actor BlockingThumbnailGenerator: ThumbnailGenerating {
     private let image: CGImage
-    private var continuations: [CheckedContinuation<Void, Never>] = []
+    private let firstGenerationStarted: XCTestExpectation
+    private var firstGeneration: CheckedContinuation<Void, Never>?
+    private var firstGenerationReleased = false
     private var generationCount = 0
 
-    init(image: CGImage) {
+    init(image: CGImage, firstGenerationStarted: XCTestExpectation) {
         self.image = image
+        self.firstGenerationStarted = firstGenerationStarted
     }
 
     func generateThumbnail(for _: ThumbnailRequest) async -> CGImage? {
         generationCount += 1
-        await withCheckedContinuation { continuation in
-            continuations.append(continuation)
+        if generationCount == 1 {
+            firstGenerationStarted.fulfill()
+            if !firstGenerationReleased {
+                await withCheckedContinuation { firstGeneration = $0 }
+            }
         }
         return image
     }
 
     func count() -> Int { generationCount }
 
-    func releaseNext() {
-        guard !continuations.isEmpty else { return }
-        continuations.removeFirst().resume()
+    func releaseFirstGeneration() {
+        firstGenerationReleased = true
+        firstGeneration?.resume()
+        firstGeneration = nil
     }
 }
 
@@ -77,29 +84,43 @@ final class ThumbnailLoaderTests: XCTestCase {
         XCTAssertEqual(retryCount, 2)
     }
 
-    func testConcurrentRequestsCoalesceAndPurgedResultsStayUncached() async throws {
+    func testConcurrentRequestsShareOneGeneration() async throws {
         let image = try makeImage()
-        let generator = BlockingThumbnailGenerator(image: image)
+        let started = expectation(description: "First thumbnail generation started")
+        let generator = BlockingThumbnailGenerator(image: image, firstGenerationStarted: started)
         let loader = ThumbnailLoader(generator: generator)
         let request = request(width: 112, height: 104)
 
         async let first = loader.thumbnail(for: request)
         async let second = loader.thumbnail(for: request)
-        await waitUntil { await generator.count() == 1 }
-        await loader.removeAllCachedThumbnails()
-        await generator.releaseNext()
+        await fulfillment(of: [started], timeout: 5)
+        await generator.releaseFirstGeneration()
         let firstResult = await first
         let secondResult = await second
         let coalescedCount = await generator.count()
         XCTAssertNotNil(firstResult)
         XCTAssertNotNil(secondResult)
         XCTAssertEqual(coalescedCount, 1)
+    }
 
-        async let afterPurge = loader.thumbnail(for: request)
-        await waitUntil { await generator.count() == 2 }
-        await generator.releaseNext()
-        let afterPurgeResult = await afterPurge
+    func testPurgedInFlightGenerationStaysUncached() async throws {
+        let image = try makeImage()
+        let started = expectation(description: "First thumbnail generation started")
+        let generator = BlockingThumbnailGenerator(image: image, firstGenerationStarted: started)
+        let loader = ThumbnailLoader(generator: generator)
+        let request = request(width: 112, height: 104)
+
+        async let first = loader.thumbnail(for: request)
+        await fulfillment(of: [started], timeout: 5)
+        await loader.removeAllCachedThumbnails()
+        await generator.releaseFirstGeneration()
+        let firstResult = await first
+        XCTAssertNotNil(firstResult)
+
+        let afterPurgeResult = await loader.thumbnail(for: request)
+        let generationCount = await generator.count()
         XCTAssertNotNil(afterPurgeResult)
+        XCTAssertEqual(generationCount, 2)
     }
 
     private func request(width: CGFloat, height: CGFloat) -> ThumbnailRequest {
@@ -126,16 +147,5 @@ final class ThumbnailLoaderTests: XCTestCase {
         context.setFillColor(CGColor(red: 0.2, green: 0.8, blue: 0.5, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
         return try XCTUnwrap(context.makeImage())
-    }
-
-    private func waitUntil(
-        attempts: Int = 100,
-        _ predicate: () async -> Bool
-    ) async {
-        for _ in 0..<attempts {
-            if await predicate() { return }
-            await Task.yield()
-        }
-        XCTFail("Condition was not satisfied")
     }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import NotchCapture
@@ -33,6 +34,158 @@ final class ModelUsageTests: XCTestCase {
         XCTAssertEqual(snapshot.meters[0].resetsText, "Resets in 2h")
         XCTAssertEqual(snapshot.meters[1].title, "Weekly")
         XCTAssertEqual(snapshot.meters[2].remainingText, "$5.39 left")
+    }
+
+    func testClaudeSnapshotMapsSessionWeeklyAndExtraUsage() throws {
+        let json = """
+        {
+          "five_hour": {
+            "utilization": 26.0,
+            "resets_at": "2023-11-14T23:13:20.771647+00:00"
+          },
+          "seven_day": {
+            "utilization": 19.0,
+            "resets_at": "2023-11-20T12:00:00.123456+00:00"
+          },
+          "seven_day_sonnet": {
+            "utilization": 4.0,
+            "resets_at": "2023-11-20T12:00:00+00:00"
+          },
+          "extra_usage": {
+            "is_enabled": true,
+            "monthly_limit": 5000,
+            "used_credits": 1250,
+            "utilization": 25.0
+          }
+        }
+        """.data(using: .utf8)!
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let snapshot = try ModelUsageSnapshotBuilder.claude(
+            from: json,
+            planName: "Max 5x",
+            now: now
+        )
+
+        XCTAssertEqual(snapshot.planName, "Max 5x")
+        XCTAssertEqual(snapshot.headline, "74% left this session")
+        XCTAssertEqual(snapshot.statusText, "Max 5x · 74% left this session")
+        XCTAssertEqual(snapshot.remainingFraction ?? -1, 0.74, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.meters.map(\.id), ["session", "weekly", "sonnet", "extraUsage"])
+        XCTAssertEqual(snapshot.meters[0].resetsText, "Resets in 1h")
+        XCTAssertEqual(snapshot.meters[3].remainingText, "$37.50 left")
+    }
+
+    func testClaudeSnapshotSurfacesExhaustedWeeklyWindowOverSession() throws {
+        let json = """
+        {
+          "five_hour": { "utilization": 15.0, "resets_at": "2023-11-15T00:13:20+00:00" },
+          "seven_day": { "utilization": 100.0, "resets_at": "2023-11-18T00:00:00+00:00" }
+        }
+        """.data(using: .utf8)!
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let snapshot = try ModelUsageSnapshotBuilder.claude(from: json, planName: "Pro", now: now)
+
+        XCTAssertEqual(snapshot.headline, "0% left this week")
+        XCTAssertEqual(snapshot.remainingFraction ?? -1, 0, accuracy: 0.0001)
+    }
+
+    func testAntigravityQuotaSummarySelectsMostConstrainedBucketAndParsesNanoseconds() throws {
+        let json = """
+        {
+          "code": "OK",
+          "response": {
+            "groups": [
+              {
+                "displayName": "Gemini Models",
+                "buckets": [
+                  {
+                    "bucketId": "gemini-5h",
+                    "displayName": "5-hour limit",
+                    "remaining": { "case": "remainingFraction", "value": 0.62 },
+                    "resetTime": "2023-11-15T00:13:20.123456789Z",
+                    "window": "5h"
+                  },
+                  {
+                    "bucketId": "gemini-weekly",
+                    "displayName": "Weekly limit",
+                    "remainingFraction": 0.84,
+                    "resetTime": "2023-11-19T00:00:00Z",
+                    "window": "weekly"
+                  }
+                ]
+              },
+              {
+                "displayName": "Claude and GPT models",
+                "buckets": [
+                  {
+                    "bucketId": "claude-gpt-5h",
+                    "displayName": "5-hour limit",
+                    "remainingFraction": 1.0,
+                    "window": "5h"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+        """.data(using: .utf8)!
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let snapshot = try ModelUsageSnapshotBuilder.antigravityQuotaSummary(
+            from: json,
+            planName: "Google AI Pro",
+            now: now
+        )
+
+        XCTAssertEqual(snapshot.planName, "Pro")
+        XCTAssertEqual(snapshot.headline, "62% left · Gemini 5h")
+        XCTAssertEqual(snapshot.remainingFraction ?? -1, 0.62, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.meters.map(\.id), ["gemini-5h", "gemini-weekly", "claude-gpt-5h"])
+        XCTAssertEqual(snapshot.meters[0].resetsText, "Resets in 2h")
+
+        // A contradictory "Free" tier label is suppressed when a 5h session bucket exists.
+        let suppressedFree = try ModelUsageSnapshotBuilder.antigravityQuotaSummary(
+            from: json,
+            planName: "Free",
+            now: now
+        )
+        XCTAssertNil(suppressedFree.planName)
+    }
+
+    func testAntigravityModelFallbackGroupsSelectableModelsIntoPools() throws {
+        let json = """
+        {
+          "models": {
+            "gemini-4-carbon-high": {
+              "displayName": "Gemini 4 Carbon",
+              "quotaInfo": { "remainingFraction": 0.72, "resetTime": "2023-11-15T00:13:20Z" }
+            },
+            "gemini-3.5-flash-lite": {
+              "displayName": "Gemini Flash Lite",
+              "quotaInfo": { "remainingFraction": 0.10 }
+            },
+            "tab_autocomplete_v2": {
+              "displayName": "Autocomplete",
+              "quotaInfo": { "remainingFraction": 0.05 }
+            },
+            "claude-opus-4-6": {
+              "displayName": "Claude Opus",
+              "quotaInfo": { "remainingFraction": 0.45, "resetTime": "2023-11-15T01:13:20Z" }
+            }
+          }
+        }
+        """.data(using: .utf8)!
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let snapshot = try ModelUsageSnapshotBuilder.antigravityModels(
+            from: json,
+            planName: "Google AI Ultra",
+            now: now
+        )
+
+        XCTAssertEqual(snapshot.planName, "Ultra")
+        XCTAssertEqual(snapshot.headline, "45% left · Claude/GPT")
+        XCTAssertEqual(snapshot.remainingFraction ?? -1, 0.45, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.meters.map(\.id), ["gemini", "claude-gpt"])
+        XCTAssertEqual(snapshot.meters[0].remainingFraction ?? -1, 0.72, accuracy: 0.0001)
     }
 
     func testCursorSnapshotMapsPlanCountsAndModelPools() throws {
@@ -173,6 +326,91 @@ final class ModelUsageTests: XCTestCase {
         XCTAssertEqual(cursor.credential, .sessionCookie("user_99%3A%3A\(jwt)"))
     }
 
+    func testCredentialStoreResolvesClaudeAndAntigravityKeychainAndFiles() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        let agyJSON = """
+        {
+          "token": {
+            "access_token": "agy-access",
+            "token_type": "Bearer",
+            "refresh_token": "agy-refresh",
+            "expiry": "2026-12-02T12:00:00.123456789Z"
+          },
+          "auth_method": "consumer"
+        }
+        """
+        let goKeyringEncoded = "go-keyring-base64:" + Data(agyJSON.utf8).base64EncodedString()
+
+        let claudeKeychainJSON = """
+        {
+          "claudeAiOauth": {
+            "accessToken": "sk-ant-oat01-live",
+            "subscriptionType": "max",
+            "rateLimitTier": "default_claude_max_20x"
+          }
+        }
+        """
+
+        let keychain = StubKeychain(items: [
+            "Claude Code-credentials": claudeKeychainJSON,
+            "gemini|antigravity": goKeyringEncoded,
+        ])
+        let store = ModelUsageCredentialStore(
+            homeDirectory: home,
+            environment: [:],
+            keychain: keychain
+        )
+
+        let claude = try XCTUnwrap(store.resolve(.claude))
+        XCTAssertEqual(
+            claude.credential,
+            .claudeOAuth(accessToken: "sk-ant-oat01-live", planName: "Max 20x")
+        )
+
+        let antigravity = try XCTUnwrap(store.resolve(.antigravity))
+        guard case let .antigravityOAuth(agyCred) = antigravity.credential else {
+            return XCTFail("Expected Antigravity OAuth credential")
+        }
+        XCTAssertEqual(agyCred.accessToken, "agy-access")
+        XCTAssertEqual(agyCred.refreshToken, "agy-refresh")
+        XCTAssertNotNil(agyCred.expiresAt)
+
+        // MCP-only Claude keychain payloads are ignored as unsigned-in.
+        let mcpOnlyStore = ModelUsageCredentialStore(
+            homeDirectory: home,
+            environment: [:],
+            keychain: StubKeychain(items: [
+                "Claude Code-credentials": #"{"mcpOAuth":{"server":{"accessToken":"mcp-only"}}}"#
+            ])
+        )
+        XCTAssertNil(mcpOnlyStore.resolve(.claude))
+    }
+
+    func testAntigravityClientDiscoveryPairsConsumerClientWithoutCrossPairing() {
+        let consumerSecret = "GOCSPX-" + String(repeating: "A", count: 28)
+        let secondarySecret = "GOCSPX-" + String(repeating: "B", count: 28)
+        let bundleJS = """
+        "out-build/vs/platform/cloudCode/common/oauthClient.js"(){"use strict";\
+        oAe="\(AntigravityOAuthClientDiscovery.consumerClientID)",lAe="\(consumerSecret)",\
+        zQe="884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com",jQe="\(secondarySecret)"}
+        """
+
+        let discovered = AntigravityOAuthClientDiscovery.parseClient(
+            fromArtifactData: Data(bundleJS.utf8)
+        )
+        XCTAssertEqual(
+            discovered,
+            AntigravityOAuthClient(
+                clientID: AntigravityOAuthClientDiscovery.consumerClientID,
+                clientSecret: consumerSecret
+            )
+        )
+    }
+
     func testCredentialStoreReadsCursorIDEStateDatabase() throws {
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -209,6 +447,16 @@ final class ModelUsageTests: XCTestCase {
                     """#.utf8)
                 )
             }
+            if url.path.contains("api/oauth/usage") {
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer claude-token")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "anthropic-beta"), "oauth-2025-04-20")
+                return (
+                    Self.response(url, status: 200),
+                    Data(#"""
+                    { "five_hour": { "utilization": 22, "resets_at": "2023-11-15T00:13:20Z" } }
+                    """#.utf8)
+                )
+            }
             XCTAssertEqual(
                 request.value(forHTTPHeaderField: "Cookie"),
                 "WorkosCursorSessionToken=user%3A%3Ajwt"
@@ -233,12 +481,86 @@ final class ModelUsageTests: XCTestCase {
         )
         XCTAssertEqual(openAI.headline, "90% left this session")
 
+        let claude = try await client.fetchSnapshot(
+            for: .claude,
+            credential: .claudeOAuth(accessToken: "claude-token", planName: "Max"),
+            now: now
+        )
+        XCTAssertEqual(claude.statusText, "Max · 78% left this session")
+
         let cursor = try await client.fetchSnapshot(
             for: .cursor,
             credential: .sessionCookie("user%3A%3Ajwt"),
             now: now
         )
         XCTAssertEqual(cursor.headline, "9 left")
+    }
+
+    func testUsageClientRefreshesExpiredAntigravityTokenAndFetchesQuotaSummary() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let fakeSecret = "GOCSPX-" + String(repeating: "C", count: 28)
+
+        ModelUsageURLProtocol.handler = { request in
+            let url = request.url!
+            if url.host == "oauth2.googleapis.com" {
+                return (
+                    Self.response(url, status: 200),
+                    Data(#"{"access_token":"fresh-google-token","expires_in":3600}"#.utf8)
+                )
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fresh-google-token")
+            if url.path.contains("loadCodeAssist") {
+                return (
+                    Self.response(url, status: 200),
+                    Data(#"{"paidTier":{"id":"pro","name":"Google AI Pro"},"cloudaicompanionProject":"proj-123"}"#.utf8)
+                )
+            }
+            if url.path.contains("retrieveUserQuotaSummary") {
+                return (
+                    Self.response(url, status: 200),
+                    Data(#"""
+                    {
+                      "response": {
+                        "groups": [
+                          {
+                            "displayName": "Gemini Models",
+                            "buckets": [
+                              { "bucketId": "gemini-5h", "remainingFraction": 0.81, "window": "5h" }
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                    """#.utf8)
+                )
+            }
+            return (Self.response(url, status: 500), Data())
+        }
+        defer { ModelUsageURLProtocol.handler = nil }
+
+        let client = ModelUsageClient(
+            session: Self.session(),
+            antigravityClientResolver: {
+                AntigravityOAuthClient(
+                    clientID: AntigravityOAuthClientDiscovery.consumerClientID,
+                    clientSecret: fakeSecret
+                )
+            }
+        )
+        let expiredCredential = AntigravityOAuthCredential(
+            accessToken: "stale-token",
+            refreshToken: "1//refresh-token",
+            expiresAt: now.addingTimeInterval(-300)
+        )
+        let snapshot = try await client.fetchSnapshot(
+            for: .antigravity,
+            credential: .antigravityOAuth(expiredCredential),
+            now: now
+        )
+
+        XCTAssertEqual(snapshot.planName, "Pro")
+        XCTAssertEqual(snapshot.headline, "81% left this session")
+        XCTAssertEqual(snapshot.remainingFraction ?? -1, 0.81, accuracy: 0.0001)
     }
 
     func testUsageClientMapsUnauthorizedResponses() async {
@@ -265,7 +587,9 @@ final class ModelUsageTests: XCTestCase {
         let fetcher = StubUsageFetcher(
             snapshots: [
                 .openAI: ModelUsageViewState.preview.openAI.connection.snapshot!,
-                .cursor: ModelUsageViewState.preview.cursor.connection.snapshot!
+                .claude: ModelUsageViewState.preview.claude.connection.snapshot!,
+                .antigravity: ModelUsageViewState.preview.antigravity.connection.snapshot!,
+                .cursor: ModelUsageViewState.preview.cursor.connection.snapshot!,
             ]
         )
         let credentials = StubCredentials(
@@ -274,13 +598,21 @@ final class ModelUsageTests: XCTestCase {
                     credential: .bearer(token: "tok", accountID: nil),
                     source: "test"
                 ),
+                .claude: ModelUsageAuthResolution(
+                    credential: .claudeOAuth(accessToken: "claude-tok", planName: "Max"),
+                    source: "test"
+                ),
+                .antigravity: ModelUsageAuthResolution(
+                    credential: .antigravityOAuth(AntigravityOAuthCredential(accessToken: "agy-tok")),
+                    source: "test"
+                ),
                 .cursor: ModelUsageAuthResolution(
                     credential: .sessionCookie("cursor-cookie"),
                     source: "test"
-                )
+                ),
             ],
             onResolve: { provider in
-                XCTAssertEqual(provider, .openAI, "Disconnected providers must not read credentials")
+                XCTAssertNotEqual(provider, .cursor, "Disconnected providers must not read credentials")
             }
         )
         let service = ModelUsageService(
@@ -292,8 +624,33 @@ final class ModelUsageTests: XCTestCase {
         await service.refreshNow()
 
         XCTAssertEqual(service.state.openAI.connection.snapshot?.headline, "68% left this session")
+        XCTAssertEqual(service.state.claude.connection.snapshot?.headline, "74% left this session")
+        XCTAssertEqual(service.state.antigravity.connection.snapshot?.headline, "82% left · Gemini 5h")
         XCTAssertEqual(service.state.cursor.connection, .notSignedIn)
-        XCTAssertEqual(service.state.compactSummary, "OpenAI 68%")
+        XCTAssertEqual(service.state.compactSummary, "OpenAI 68% · Claude 74% · Antigravity 82%")
+    }
+
+    @MainActor
+    func testServiceRetainsLoadedSnapshotDuringTransientRateLimit() async {
+        let initial = ModelUsageViewState.preview.claude.connection.snapshot!
+        var initialState = ModelUsageViewState.empty
+        initialState.claude = ModelUsageProviderState(connection: .loaded(initial), isRefreshing: false)
+
+        let service = ModelUsageService(
+            credentials: StubCredentials(resolutions: [
+                .claude: ModelUsageAuthResolution(
+                    credential: .claudeOAuth(accessToken: "tok", planName: "Max"),
+                    source: "test"
+                ),
+            ]),
+            client: StubUsageFetcher(snapshots: [:], errors: [.claude: .rateLimited]),
+            initialState: initialState
+        )
+
+        await service.refreshNow()
+
+        XCTAssertEqual(service.state.claude.connection, .loaded(initial))
+        XCTAssertFalse(service.state.claude.isRefreshing)
     }
 
     @MainActor
@@ -319,6 +676,16 @@ final class ModelUsageTests: XCTestCase {
                 fetchedAt: .now
             )
         )
+        state.claude.connection = .loaded(
+            ModelUsageSnapshot(
+                planName: "Max",
+                headline: "74% left this session",
+                detail: "",
+                remainingFraction: 0.74,
+                meters: [],
+                fetchedAt: .now
+            )
+        )
         state.cursor.connection = .loaded(
             ModelUsageSnapshot(
                 planName: "Pro",
@@ -329,10 +696,11 @@ final class ModelUsageTests: XCTestCase {
                 fetchedAt: .now
             )
         )
-        XCTAssertEqual(state.compactSummary, "OpenAI 94%")
+        XCTAssertEqual(state.compactSummary, "OpenAI 94% · Claude 74%")
         XCTAssertTrue(state.showsUtilityMeters)
 
         state.openAI = .empty
+        state.claude = .empty
         XCTAssertNil(state.compactSummary)
         XCTAssertFalse(state.showsUtilityMeters)
         XCTAssertFalse(ModelUsageViewState.empty.showsUtilityMeters)
@@ -357,6 +725,17 @@ final class ModelUsageTests: XCTestCase {
             ModelUsageLogoFill.inactiveOpacity,
             accuracy: 0.0001
         )
+    }
+
+    @MainActor
+    func testBundledProviderLogosLoadAndRasterizeForAllProviders() {
+        for provider in ModelUsageProvider.allCases {
+            let image = ProviderLogo.image(named: provider.logoResourceName)
+            XCTAssertNotNil(image, "Missing bundled SVG logo for \(provider.rawValue)")
+            var rect = CGRect(x: 0, y: 0, width: 20, height: 20)
+            let cgImage = image?.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+            XCTAssertNotNil(cgImage, "SVG logo for \(provider.rawValue) failed to rasterize for mask")
+        }
     }
 
     func testLiquidWaveFillClosesAlongTheBottomEdgeInsteadOfDiagonally() {
@@ -426,7 +805,8 @@ private struct StubUsageFetcher: ModelUsageFetching {
     func fetchSnapshot(
         for provider: ModelUsageProvider,
         credential: ModelUsageCredential,
-        now: Date
+        now: Date,
+        userInitiated: Bool
     ) async throws -> ModelUsageSnapshot {
         if let error = errors[provider] { throw error }
         guard let snapshot = snapshots[provider] else {
