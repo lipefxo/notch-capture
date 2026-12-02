@@ -826,8 +826,8 @@ final class AppCoordinator {
         hooks.onRefreshStudioLight = { [weak self] in
             self?.studioLightService.refresh()
         }
-        hooks.onRefreshModelUsage = { [weak self] in
-            self?.modelUsageService.refresh()
+        hooks.onRefreshModelUsage = { [weak self] provider in
+            self?.modelUsageService.refresh(provider)
         }
         hooks.onSetStudioLightPower = { [weak self] isOn in
             self?.studioLightService.setPower(isOn)

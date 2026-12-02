@@ -11,7 +11,7 @@ struct ModelUsageSettingsSection: View {
                     provider: provider,
                     state: viewModel.modelUsageState[provider],
                     showsMeter: true,
-                    onRefresh: { viewModel.refreshModelUsage() }
+                    onRefresh: { viewModel.refreshModelUsage(provider) }
                 )
 
                 if index < ModelUsageProvider.connectedProviders.count - 1 {
@@ -58,8 +58,11 @@ struct ModelUsageProviderRow: View {
                         .controlSize(.small)
                         .frame(width: 27, height: 27)
                 } else {
-                    Button("Refresh", action: onRefresh)
-                        .buttonStyle(SettingsButtonStyle())
+                    Button(
+                        provider == .antigravity && state.connection == .notSignedIn ? "Connect" : "Refresh",
+                        action: onRefresh
+                    )
+                    .buttonStyle(SettingsButtonStyle())
                 }
             }
 

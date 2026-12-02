@@ -30,7 +30,7 @@ struct ModelUsageAuthResolution: Equatable, Sendable {
 }
 
 protocol ModelUsageCredentialReading: Sendable {
-    func resolve(_ provider: ModelUsageProvider) -> ModelUsageAuthResolution?
+    func resolve(_ provider: ModelUsageProvider, allowAntigravityKeychainPrompt: Bool) -> ModelUsageAuthResolution?
 }
 
 struct ModelUsageCredentialStore: ModelUsageCredentialReading {
@@ -52,14 +52,17 @@ struct ModelUsageCredentialStore: ModelUsageCredentialReading {
         self.keychain = keychain
     }
 
-    func resolve(_ provider: ModelUsageProvider) -> ModelUsageAuthResolution? {
+    func resolve(
+        _ provider: ModelUsageProvider,
+        allowAntigravityKeychainPrompt: Bool = false
+    ) -> ModelUsageAuthResolution? {
         switch provider {
         case .openAI:
             return resolveOpenAI()
         case .claude:
             return resolveClaude()
         case .antigravity:
-            return resolveAntigravity()
+            return resolveAntigravity(allowKeychainPrompt: allowAntigravityKeychainPrompt)
         case .cursor:
             return resolveCursor()
         }
@@ -111,7 +114,7 @@ struct ModelUsageCredentialStore: ModelUsageCredentialReading {
         return nil
     }
 
-    private func resolveAntigravity() -> ModelUsageAuthResolution? {
+    private func resolveAntigravity(allowKeychainPrompt: Bool) -> ModelUsageAuthResolution? {
         for url in antigravityAuthFileURLs {
             if let auth = ModelUsageAuthFile.antigravity(from: url) {
                 return ModelUsageAuthResolution(
@@ -123,7 +126,8 @@ struct ModelUsageCredentialStore: ModelUsageCredentialReading {
 
         if let raw = keychain.password(
             service: Self.antigravityKeychainService,
-            account: Self.antigravityKeychainAccount
+            account: Self.antigravityKeychainAccount,
+            allowPrompt: allowKeychainPrompt
         ),
            let auth = ModelUsageAuthFile.antigravity(fromRawString: raw) {
             return ModelUsageAuthResolution(
@@ -749,11 +753,19 @@ enum CursorIDETokenStore {
 }
 
 protocol ModelUsageKeychainReading: Sendable {
-    func password(service: String, account: String?) -> String?
+    func password(service: String, account: String?, allowPrompt: Bool) -> String?
+}
+
+extension ModelUsageKeychainReading {
+    func password(service: String, account: String?) -> String? {
+        password(service: service, account: account, allowPrompt: true)
+    }
 }
 
 struct ModelUsageKeychainStore: ModelUsageKeychainReading {
-    func password(service: String, account: String?) -> String? {
+    private static let interactionLock = NSLock()
+
+    func password(service: String, account: String?, allowPrompt: Bool) -> String? {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -763,6 +775,23 @@ struct ModelUsageKeychainStore: ModelUsageKeychainReading {
         if let account {
             query[kSecAttrAccount as String] = account
         }
+
+        return Self.interactionLock.withLock {
+            if allowPrompt {
+                return readPassword(query)
+            }
+
+            // The login keychain uses file-based ACLs. The per-query
+            // LocalAuthentication setting does not suppress their prompts.
+            var previousState = DarwinBoolean(false)
+            guard SecKeychainGetUserInteractionAllowed(&previousState) == errSecSuccess,
+                  SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return nil }
+            defer { SecKeychainSetUserInteractionAllowed(previousState.boolValue) }
+            return readPassword(query)
+        }
+    }
+
+    private func readPassword(_ query: [String: Any]) -> String? {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess, let data = item as? Data else { return nil }

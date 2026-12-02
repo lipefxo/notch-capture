@@ -8,7 +8,7 @@ protocol ModelUsageControlling: AnyObject {
 
     func start()
     func stop()
-    func refresh()
+    func refresh(_ provider: ModelUsageProvider)
 }
 
 @MainActor
@@ -56,7 +56,7 @@ final class ModelUsageService: ModelUsageControlling {
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             while let self, self.isStarted, !Task.isCancelled {
-                await self.refreshOnce(userInitiated: false)
+                await self.refreshNow()
                 do {
                     try await Task.sleep(for: self.refreshInterval)
                 } catch {
@@ -72,20 +72,22 @@ final class ModelUsageService: ModelUsageControlling {
         refreshTask = nil
     }
 
-    func refresh() {
+    func refresh(_ provider: ModelUsageProvider) {
         Task { [weak self] in
-            await self?.refreshOnce(userInitiated: true)
+            await self?.refreshNow(provider: provider)
         }
     }
 
-    func refreshNow(userInitiated: Bool = false) async {
-        await refreshOnce(userInitiated: userInitiated)
-    }
-
-    private func refreshOnce(userInitiated: Bool) async {
+    func refreshNow(provider selectedProvider: ModelUsageProvider? = nil) async {
+        let userInitiated = selectedProvider != nil
         var scheduled: [(provider: ModelUsageProvider, credential: ModelUsageCredential, hadSnapshot: Bool)] = []
         for provider in ModelUsageProvider.connectedProviders {
-            guard let resolution = credentials.resolve(provider) else {
+            guard selectedProvider == nil || selectedProvider == provider else { continue }
+            guard !state[provider].isRefreshing else { continue }
+            guard let resolution = credentials.resolve(
+                provider,
+                allowAntigravityKeychainPrompt: selectedProvider == .antigravity
+            ) else {
                 update(provider, connection: .notSignedIn, isRefreshing: false)
                 continue
             }

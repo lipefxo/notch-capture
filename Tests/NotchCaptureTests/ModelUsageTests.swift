@@ -631,6 +631,39 @@ final class ModelUsageTests: XCTestCase {
     }
 
     @MainActor
+    func testAntigravityKeychainCanPromptOnlyFromItsOwnSettingsAction() async throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        let snapshot = try XCTUnwrap(ModelUsageViewState.preview.antigravity.connection.snapshot)
+        let service = ModelUsageService(
+            credentials: ModelUsageCredentialStore(
+                homeDirectory: home,
+                environment: [:],
+                keychain: StubKeychain(
+                    items: ["gemini|antigravity": #"{"access_token":"agy-token"}"#],
+                    requiresAntigravityPrompt: true
+                )
+            ),
+            client: StubUsageFetcher(snapshots: [.antigravity: snapshot])
+        )
+
+        await service.refreshNow()
+        XCTAssertEqual(service.state.antigravity.connection, .notSignedIn)
+
+        await service.refreshNow(provider: .openAI)
+        XCTAssertEqual(service.state.antigravity.connection, .notSignedIn)
+
+        await service.refreshNow(provider: .antigravity)
+        XCTAssertEqual(service.state.antigravity.connection, .loaded(snapshot))
+
+        await service.refreshNow()
+        XCTAssertEqual(service.state.antigravity.connection, .notSignedIn)
+    }
+
+    @MainActor
     func testServiceRetainsLoadedSnapshotDuringTransientRateLimit() async {
         let initial = ModelUsageViewState.preview.claude.connection.snapshot!
         var initialState = ModelUsageViewState.empty
@@ -655,12 +688,12 @@ final class ModelUsageTests: XCTestCase {
 
     @MainActor
     func testViewModelForwardsModelUsageRefresh() {
-        var refreshed = false
+        var refreshed: ModelUsageProvider?
         var hooks = AppViewModel.Hooks()
-        hooks.onRefreshModelUsage = { refreshed = true }
+        hooks.onRefreshModelUsage = { refreshed = $0 }
         let viewModel = AppViewModel(hooks: hooks)
-        viewModel.refreshModelUsage()
-        XCTAssertTrue(refreshed)
+        viewModel.refreshModelUsage(.antigravity)
+        XCTAssertEqual(refreshed, .antigravity)
     }
 
     @MainActor
@@ -792,7 +825,7 @@ private struct StubCredentials: ModelUsageCredentialReading {
     var resolutions: [ModelUsageProvider: ModelUsageAuthResolution]
     var onResolve: @Sendable (ModelUsageProvider) -> Void = { _ in }
 
-    func resolve(_ provider: ModelUsageProvider) -> ModelUsageAuthResolution? {
+    func resolve(_ provider: ModelUsageProvider, allowAntigravityKeychainPrompt: Bool) -> ModelUsageAuthResolution? {
         onResolve(provider)
         return resolutions[provider]
     }
@@ -818,8 +851,12 @@ private struct StubUsageFetcher: ModelUsageFetching {
 
 private struct StubKeychain: ModelUsageKeychainReading {
     var items: [String: String] = [:]
+    var requiresAntigravityPrompt = false
 
-    func password(service: String, account: String?) -> String? {
+    func password(service: String, account: String?, allowPrompt: Bool) -> String? {
+        if service == "gemini", requiresAntigravityPrompt, !allowPrompt {
+            return nil
+        }
         if let account {
             return items["\(service)|\(account)"]
         }

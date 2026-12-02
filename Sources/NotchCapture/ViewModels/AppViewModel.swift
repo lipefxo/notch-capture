@@ -2117,7 +2117,7 @@ final class AppViewModel: ObservableObject {
     func retryStudioLight() { hooks.onRetryStudioLight() }
     func forgetStudioLight() { hooks.onForgetStudioLight() }
     func refreshStudioLight() { hooks.onRefreshStudioLight() }
-    func refreshModelUsage() { hooks.onRefreshModelUsage() }
+    func refreshModelUsage(_ provider: ModelUsageProvider) { hooks.onRefreshModelUsage(provider) }
     func setStudioLightPower(_ isOn: Bool) {
         hooks.onSetStudioLightPower(isOn)
     }
