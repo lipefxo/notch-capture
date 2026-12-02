@@ -46,7 +46,8 @@ jobs:
           echo "RELEASE_TAG=v$VERSION" >> "$GITHUB_ENV"
 
       - name: Run tests
-        run: swift test
+        # Keep the same index-store setting as the macOS CI job.
+        run: swift test --disable-index-store
 
       - name: Import Developer ID certificate
         if: env.HAS_DEVELOPER_ID == 'true'

@@ -36,9 +36,10 @@ if [[ ! "$BUILD_NUMBER" =~ '^[1-9][0-9]*$' ]]; then
   exit 64
 fi
 
-swift build --package-path "$ROOT" -c "$CONFIGURATION"
+# App packaging does not use Swift's source index.
+swift build --disable-index-store --package-path "$ROOT" -c "$CONFIGURATION"
 
-BIN_DIR="$(swift build --package-path "$ROOT" -c "$CONFIGURATION" --show-bin-path)"
+BIN_DIR="$(swift build --disable-index-store --package-path "$ROOT" -c "$CONFIGURATION" --show-bin-path)"
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS" "$FRAMEWORKS" "$RESOURCES"
 cp "$ROOT/Support/Info.plist" "$CONTENTS/Info.plist"
